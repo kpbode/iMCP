@@ -424,7 +424,7 @@ actor MCPConnectionManager {
     private let connectionID: UUID
     private let connection: NWConnection
     private let server: MCP.Server
-    private var transport: NetworkTransport
+    private var transport: ServerConnectionTransport
     private let parentManager: ServerNetworkManager
 
     init(connectionID: UUID, connection: NWConnection, parentManager: ServerNetworkManager) {
@@ -432,10 +432,8 @@ actor MCPConnectionManager {
         self.connection = connection
         self.parentManager = parentManager
 
-        self.transport = NetworkTransport(
-            connection: connection,
-            logger: nil,
-            bufferConfig: .unlimited
+        self.transport = ServerConnectionTransport(
+            connection: connection
         )
 
         // MCP server instance for this connection.
