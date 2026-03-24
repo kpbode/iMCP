@@ -12,8 +12,11 @@ import struct Foundation.Date
 import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
 
-private let serviceType = "_mcp._tcp"
-private let serviceDomain = "local."
+private let loopbackHost = NWEndpoint.Host("127.0.0.1")
+private let loopbackHostDescription = "127.0.0.1"
+private let loopbackPortCandidates: [NWEndpoint.Port] = (64638 ... 64645).compactMap {
+    NWEndpoint.Port(rawValue: UInt16($0))
+}
 
 private let log = Logger.server
 
@@ -536,39 +539,55 @@ actor NetworkDiscoveryManager {
     typealias ListenerStateHandler = @Sendable (NWListener.State) -> Void
     typealias ConnectionHandler = @Sendable (NWConnection) -> Void
 
-    private let serviceType: String
-    private let serviceDomain: String
+    private let portCandidates: [NWEndpoint.Port]
+    private var currentPort: NWEndpoint.Port
     var listener: NWListener
-    private let browser: NWBrowser
     private var stateHandler: ListenerStateHandler?
     private var connectionHandler: ConnectionHandler?
     private var isRestarting = false
 
-    init(serviceType: String, serviceDomain: String) throws {
-        self.serviceType = serviceType
-        self.serviceDomain = serviceDomain
+    init(portCandidates: [NWEndpoint.Port]) throws {
+        guard let firstPort = portCandidates.first else {
+            throw MCPError.internalError("No loopback ports configured")
+        }
 
-        // Local-only Bonjour advertisement.
-        let parameters = Self.makeLocalOnlyTCPParameters()
+        self.portCandidates = portCandidates
+        self.currentPort = firstPort
+        self.listener = try Self.makeListener(on: firstPort)
 
-        // Listen and advertise via Bonjour.
-        self.listener = try NWListener(using: parameters)
-        self.listener.service = NWListener.Service(type: serviceType, domain: serviceDomain)
-
-        // Browser is used for monitoring and diagnostics.
-        self.browser = NWBrowser(
-            for: .bonjour(type: serviceType, domain: serviceDomain),
-            using: parameters
+        log.info(
+            "Network discovery manager initialized for loopback ports: \(Self.describe(portCandidates))"
         )
-
-        log.info("Network discovery manager initialized with Bonjour service type: \(serviceType)")
     }
 
-    private static func makeLocalOnlyTCPParameters() -> NWParameters {
+    private static func makeLoopbackParameters(on port: NWEndpoint.Port) -> NWParameters {
         let parameters = NWParameters.tcp
-        parameters.acceptLocalOnly = true
         parameters.includePeerToPeer = false
+        parameters.requiredLocalEndpoint = .hostPort(host: loopbackHost, port: port)
+        parameters.allowLocalEndpointReuse = true
         return parameters
+    }
+
+    private static func makeListener(on port: NWEndpoint.Port) throws -> NWListener {
+        try NWListener(using: makeLoopbackParameters(on: port))
+    }
+
+    private static func describe(_ ports: [NWEndpoint.Port]) -> String {
+        ports.map { "\(loopbackHostDescription):\($0.rawValue)" }.joined(separator: ", ")
+    }
+
+    func activeEndpointDescription() -> String {
+        "\(loopbackHostDescription):\(currentPort.rawValue)"
+    }
+
+    private func nextPort(after port: NWEndpoint.Port) -> NWEndpoint.Port {
+        guard
+            let currentIndex = portCandidates.firstIndex(where: { $0.rawValue == port.rawValue })
+        else {
+            return portCandidates[0]
+        }
+
+        return portCandidates[(currentIndex + 1) % portCandidates.count]
     }
 
     func start(
@@ -582,18 +601,16 @@ actor NetworkDiscoveryManager {
         listener.newConnectionHandler = connectionHandler
 
         listener.start(queue: .main)
-        browser.start(queue: .main)
 
-        log.info("Started network discovery and advertisement")
+        log.info("Started local MCP listener on \(self.activeEndpointDescription())")
     }
 
     func stop() {
         listener.cancel()
-        browser.cancel()
-        log.info("Stopped network discovery and advertisement")
+        log.info("Stopped local MCP listener")
     }
 
-    func restartWithRandomPort() async throws {
+    func restartListener() async throws {
         guard !isRestarting else {
             log.debug("Listener restart already in progress")
             return
@@ -607,22 +624,19 @@ actor NetworkDiscoveryManager {
         isRestarting = true
         defer { isRestarting = false }
 
-        // Recreate listener on an ephemeral port.
-        let parameters = Self.makeLocalOnlyTCPParameters()
-
-        let newListener: NWListener = try NWListener(using: parameters)
-        let service = NWListener.Service(type: self.serviceType, domain: self.serviceDomain)
-        newListener.service = service
+        let newPort = nextPort(after: currentPort)
+        let newListener = try Self.makeListener(on: newPort)
 
         newListener.stateUpdateHandler = stateHandler
         newListener.newConnectionHandler = connectionHandler
 
         let oldListener = listener
+        currentPort = newPort
         self.listener = newListener
         oldListener.cancel()
         newListener.start(queue: .main)
 
-        log.notice("Restarted listener with a dynamic port")
+        log.notice("Restarted local MCP listener on \(self.activeEndpointDescription())")
     }
 }
 
@@ -642,10 +656,7 @@ actor ServerNetworkManager {
 
     init() {
         do {
-            self.discoveryManager = try NetworkDiscoveryManager(
-                serviceType: serviceType,
-                serviceDomain: serviceDomain
-            )
+            self.discoveryManager = try NetworkDiscoveryManager(portCandidates: loopbackPortCandidates)
         } catch {
             log.error("Failed to initialize network discovery manager: \(error)")
         }
@@ -686,7 +697,7 @@ actor ServerNetworkManager {
             }
         )
 
-        // Monitor listener health and auto-restart if it stops advertising.
+        // Monitor listener health and auto-restart if it stops listening.
         Task {
             while self.isRunningState {
                 if let currentDM = self.discoveryManager,
@@ -712,7 +723,7 @@ actor ServerNetworkManager {
                             log.info(
                                 "Attempting to restart listener (state: \(listenerStateDescription)) because it was failed or cancelled."
                             )
-                            try? await currentDM.restartWithRandomPort()
+                            try? await currentDM.restartListener()
                         }
                     }
                 }
@@ -725,7 +736,12 @@ actor ServerNetworkManager {
     private func handleListenerStateChange(_ state: NWListener.State) async {
         switch state {
         case .ready:
-            log.info("Server ready and advertising via Bonjour as \(serviceType)")
+            if let discoveryManager {
+                let endpointDescription = await discoveryManager.activeEndpointDescription()
+                log.info("Server ready on \(endpointDescription)")
+            } else {
+                log.info("Server ready")
+            }
         case .setup:
             log.debug("Server setting up...")
         case .waiting(let error):
@@ -738,7 +754,7 @@ actor ServerNetworkManager {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)  // 2 seconds
 
                 if isRunningState {
-                    try? await discoveryManager?.restartWithRandomPort()
+                    try? await discoveryManager?.restartListener()
                 }
             }
         case .failed(let error):
@@ -749,7 +765,7 @@ actor ServerNetworkManager {
                 log.info("Attempting to recover from server failure")
                 try? await Task.sleep(nanoseconds: 1_000_000_000)  // 1 second
 
-                try? await discoveryManager?.restartWithRandomPort()
+                try? await discoveryManager?.restartListener()
             }
         case .cancelled:
             log.info("Server cancelled")
