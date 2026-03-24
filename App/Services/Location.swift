@@ -15,6 +15,7 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
         return manager
     }()
     private var latestLocation: CLLocation?
+    private let authorizationContinuationLock = NSLock()
     private var authorizationContinuation: CheckedContinuation<Void, Error>?
 
     static let shared = LocationService()
@@ -27,7 +28,7 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
 
         // Check authorization status first to avoid any permission prompts
         let status = locationManager.authorizationStatus
-        if (status == .authorizedAlways) && CLLocationManager.locationServicesEnabled() {
+        if Self.isAuthorized(status) && CLLocationManager.locationServicesEnabled() {
             log.debug("Starting location updates with existing authorization...")
             locationManager.startUpdatingLocation()
         }
@@ -40,14 +41,13 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
 
     var isActivated: Bool {
         get async {
-            return locationManager.authorizationStatus == .authorizedAlways
+            return Self.isAuthorized(locationManager.authorizationStatus)
         }
     }
 
     func activate() async throws {
         try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, Error>) in
-            self.authorizationContinuation = continuation
             locationManager.delegate = self
 
             // Check current authorization status first
@@ -57,20 +57,13 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
                 // Already authorized, resume immediately
                 log.debug("Location access authorized")
                 continuation.resume()
-                self.authorizationContinuation = nil
             case .denied, .restricted:
                 // Already denied, throw error immediately
                 log.error("Location access denied")
-                continuation.resume(
-                    throwing: NSError(
-                        domain: "LocationServiceError",
-                        code: 7,
-                        userInfo: [NSLocalizedDescriptionKey: "Location access denied"]
-                    )
-                )
-                self.authorizationContinuation = nil
+                continuation.resume(throwing: Self.locationAccessDeniedError())
             case .notDetermined:
                 // Need to request authorization
+                self.storeAuthorizationContinuation(continuation)
                 log.debug("Requesting location access")
                 locationManager.requestWhenInUseAuthorization()
             @unknown default:
@@ -83,7 +76,6 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
                         userInfo: [NSLocalizedDescriptionKey: "Unknown authorization status"]
                     )
                 )
-                self.authorizationContinuation = nil
             }
         }
     }
@@ -107,7 +99,7 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
                 Task {
                     let status = self.locationManager.authorizationStatus
 
-                    guard status == .authorizedAlways else {
+                    guard Self.isAuthorized(status) else {
                         log.error("Location access not authorized")
                         continuation.resume(
                             throwing: NSError(
@@ -378,6 +370,38 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
 
     // MARK: - CLLocationManagerDelegate
 
+    private static func isAuthorized(_ status: CLAuthorizationStatus) -> Bool {
+        #if os(macOS)
+            status == .authorizedAlways
+        #else
+            status == .authorizedWhenInUse || status == .authorizedAlways
+        #endif
+    }
+
+    private static func locationAccessDeniedError() -> NSError {
+        NSError(
+            domain: "LocationServiceError",
+            code: 7,
+            userInfo: [NSLocalizedDescriptionKey: "Location access denied"]
+        )
+    }
+
+    private func storeAuthorizationContinuation(
+        _ continuation: CheckedContinuation<Void, Error>
+    ) {
+        authorizationContinuationLock.lock()
+        authorizationContinuation = continuation
+        authorizationContinuationLock.unlock()
+    }
+
+    private func takeAuthorizationContinuation() -> CheckedContinuation<Void, Error>? {
+        authorizationContinuationLock.lock()
+        let continuation = authorizationContinuation
+        authorizationContinuation = nil
+        authorizationContinuationLock.unlock()
+        return continuation
+    }
+
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         log.debug("Location manager did update locations")
         if let location = locations.last {
@@ -396,18 +420,12 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
         switch status {
         case .authorizedWhenInUse, .authorizedAlways:
             log.debug("Location access authorized")
-            authorizationContinuation?.resume()
-            authorizationContinuation = nil
+            takeAuthorizationContinuation()?.resume()
         case .denied, .restricted:
             log.error("Location access denied")
-            authorizationContinuation?.resume(
-                throwing: NSError(
-                    domain: "LocationServiceError",
-                    code: 7,
-                    userInfo: [NSLocalizedDescriptionKey: "Location access denied"]
-                )
+            takeAuthorizationContinuation()?.resume(
+                throwing: Self.locationAccessDeniedError()
             )
-            authorizationContinuation = nil
         case .notDetermined:
             log.debug("Location access not determined")
             // Wait for the user to make a choice

@@ -634,4 +634,8 @@ let lifecycle = ServiceGroup(
     )
 )
 
-try await lifecycle.run()
+do {
+    try await lifecycle.run()
+} catch {
+    log.critical("Server terminated with error: \(error)")
+}
