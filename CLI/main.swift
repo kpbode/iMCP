@@ -20,10 +20,6 @@ let parameters = NWParameters.tcp
 parameters.acceptLocalOnly = true
 parameters.includePeerToPeer = false
 
-if let tcpOptions = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
-    tcpOptions.version = .v4
-}
-
 // Create browser at top level
 let browser = NWBrowser(
     for: .bonjour(type: serviceType, domain: nil),

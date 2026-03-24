@@ -533,25 +533,23 @@ actor MCPConnectionManager {
 
 // Manages Bonjour service discovery and advertisement.
 actor NetworkDiscoveryManager {
+    typealias ListenerStateHandler = @Sendable (NWListener.State) -> Void
+    typealias ConnectionHandler = @Sendable (NWConnection) -> Void
+
     private let serviceType: String
     private let serviceDomain: String
     var listener: NWListener
     private let browser: NWBrowser
+    private var stateHandler: ListenerStateHandler?
+    private var connectionHandler: ConnectionHandler?
+    private var isRestarting = false
 
     init(serviceType: String, serviceDomain: String) throws {
         self.serviceType = serviceType
         self.serviceDomain = serviceDomain
 
         // Local-only Bonjour advertisement.
-        let parameters = NWParameters.tcp
-        parameters.acceptLocalOnly = true
-        parameters.includePeerToPeer = false
-
-        if let tcpOptions = parameters.defaultProtocolStack.internetProtocol
-            as? NWProtocolIP.Options
-        {
-            tcpOptions.version = .v4
-        }
+        let parameters = Self.makeLocalOnlyTCPParameters()
 
         // Listen and advertise via Bonjour.
         self.listener = try NWListener(using: parameters)
@@ -566,10 +564,19 @@ actor NetworkDiscoveryManager {
         log.info("Network discovery manager initialized with Bonjour service type: \(serviceType)")
     }
 
+    private static func makeLocalOnlyTCPParameters() -> NWParameters {
+        let parameters = NWParameters.tcp
+        parameters.acceptLocalOnly = true
+        parameters.includePeerToPeer = false
+        return parameters
+    }
+
     func start(
-        stateHandler: @escaping @Sendable (NWListener.State) -> Void,
-        connectionHandler: @escaping @Sendable (NWConnection) -> Void
+        stateHandler: @escaping ListenerStateHandler,
+        connectionHandler: @escaping ConnectionHandler
     ) {
+        self.stateHandler = stateHandler
+        self.connectionHandler = connectionHandler
         listener.stateUpdateHandler = stateHandler
 
         listener.newConnectionHandler = connectionHandler
@@ -587,34 +594,33 @@ actor NetworkDiscoveryManager {
     }
 
     func restartWithRandomPort() async throws {
-        listener.cancel()
+        guard !isRestarting else {
+            log.debug("Listener restart already in progress")
+            return
+        }
+
+        guard let stateHandler, let connectionHandler else {
+            log.error("Cannot restart listener before handlers are configured")
+            return
+        }
+
+        isRestarting = true
+        defer { isRestarting = false }
 
         // Recreate listener on an ephemeral port.
-        let parameters: NWParameters = NWParameters.tcp  // Explicit type
-        parameters.acceptLocalOnly = true
-        parameters.includePeerToPeer = false
-
-        if let tcpOptions = parameters.defaultProtocolStack.internetProtocol
-            as? NWProtocolIP.Options
-        {
-            tcpOptions.version = .v4
-        }
+        let parameters = Self.makeLocalOnlyTCPParameters()
 
         let newListener: NWListener = try NWListener(using: parameters)
         let service = NWListener.Service(type: self.serviceType, domain: self.serviceDomain)
         newListener.service = service
 
-        if let currentStateHandler = listener.stateUpdateHandler {
-            newListener.stateUpdateHandler = currentStateHandler
-        }
+        newListener.stateUpdateHandler = stateHandler
+        newListener.newConnectionHandler = connectionHandler
 
-        if let currentConnectionHandler = listener.newConnectionHandler {
-            newListener.newConnectionHandler = currentConnectionHandler
-        }
-
-        newListener.start(queue: .main)
-
+        let oldListener = listener
         self.listener = newListener
+        oldListener.cancel()
+        newListener.start(queue: .main)
 
         log.notice("Restarted listener with a dynamic port")
     }
@@ -689,8 +695,9 @@ actor ServerNetworkManager {
                     let listenerState: NWListener.State = await currentDM.listener.state
 
                     if listenerState != .ready {
+                        let listenerStateDescription = String(describing: listenerState)
                         log.warning(
-                            "Listener not in ready state, current state: \\(listenerState)"
+                            "Listener not in ready state, current state: \(listenerStateDescription)"
                         )
 
                         let shouldAttemptRestart: Bool
@@ -703,7 +710,7 @@ actor ServerNetworkManager {
 
                         if shouldAttemptRestart {
                             log.info(
-                                "Attempting to restart listener (state: \\(listenerState)) because it was failed or cancelled."
+                                "Attempting to restart listener (state: \(listenerStateDescription)) because it was failed or cancelled."
                             )
                             try? await currentDM.restartWithRandomPort()
                         }
