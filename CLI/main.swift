@@ -7,7 +7,7 @@ import SystemPackage
 import struct Foundation.Data
 import class Foundation.RunLoop
 
-var log = Logger(label: "me.mattt.iMCP.server") { StreamLogHandler.standardError(label: $0) }
+var log = Logger(label: "de.kpbo.iMCP.server") { StreamLogHandler.standardError(label: $0) }
 #if DEBUG
     log.logLevel = .debug
 #else
@@ -174,6 +174,12 @@ actor StdioProxy {
             await stop()
         case .waiting(let error):
             await log.debug("Connection waiting: \(error)")
+            if let continuation = continuation,
+                await shouldResume(connectionState: connectionState)
+            {
+                continuation.resume(throwing: error)
+            }
+            await stop()
         case .preparing:
             await log.debug("Connection preparing...")
         case .setup:
@@ -503,7 +509,9 @@ actor MCPService: Service {
                     } catch let error as NWError where error.errorCode == 54 || error.errorCode == 57 {
                         await log.critical("Network connection terminated: \(error), shutting down...")
                         return
-                    } catch let error as NWError where error.errorCode == 61 || error.errorCode == 60
+                    } catch let error as NWError
+                        where error.errorCode == 61 || error.errorCode == 60
+                            || error.errorCode == 49
                     {
                         lastConnectionError = error
                         await log.debug(
