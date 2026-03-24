@@ -536,11 +536,12 @@ actor MCPConnectionManager {
 
 // Manages Bonjour service discovery and advertisement.
 actor NetworkDiscoveryManager {
-    typealias ListenerStateHandler = @Sendable (NWListener.State) -> Void
+    typealias ListenerStateHandler = @Sendable (NWListener.State, UInt64) -> Void
     typealias ConnectionHandler = @Sendable (NWConnection) -> Void
 
     private let portCandidates: [NWEndpoint.Port]
     private var currentPort: NWEndpoint.Port
+    private var listenerGeneration: UInt64 = 0
     var listener: NWListener
     private var stateHandler: ListenerStateHandler?
     private var connectionHandler: ConnectionHandler?
@@ -560,16 +561,16 @@ actor NetworkDiscoveryManager {
         )
     }
 
-    private static func makeLoopbackParameters(on port: NWEndpoint.Port) -> NWParameters {
+    private static func makeLoopbackParameters() -> NWParameters {
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = false
-        parameters.requiredLocalEndpoint = .hostPort(host: loopbackHost, port: port)
-        parameters.allowLocalEndpointReuse = true
         return parameters
     }
 
     private static func makeListener(on port: NWEndpoint.Port) throws -> NWListener {
-        try NWListener(using: makeLoopbackParameters(on: port))
+        // Bind by port only. Using a required local endpoint on macOS listeners caused
+        // repeated spurious EADDRINUSE failures while cycling ports during recovery.
+        try NWListener(using: makeLoopbackParameters(), on: port)
     }
 
     private static func describe(_ ports: [NWEndpoint.Port]) -> String {
@@ -578,6 +579,10 @@ actor NetworkDiscoveryManager {
 
     func activeEndpointDescription() -> String {
         "\(loopbackHostDescription):\(currentPort.rawValue)"
+    }
+
+    func isCurrentGeneration(_ generation: UInt64) -> Bool {
+        generation == listenerGeneration
     }
 
     private func nextPort(after port: NWEndpoint.Port) -> NWEndpoint.Port {
@@ -596,7 +601,11 @@ actor NetworkDiscoveryManager {
     ) {
         self.stateHandler = stateHandler
         self.connectionHandler = connectionHandler
-        listener.stateUpdateHandler = stateHandler
+        listenerGeneration += 1
+        let generation = listenerGeneration
+        listener.stateUpdateHandler = { state in
+            stateHandler(state, generation)
+        }
 
         listener.newConnectionHandler = connectionHandler
 
@@ -626,12 +635,16 @@ actor NetworkDiscoveryManager {
 
         let newPort = nextPort(after: currentPort)
         let newListener = try Self.makeListener(on: newPort)
+        let generation = listenerGeneration + 1
 
-        newListener.stateUpdateHandler = stateHandler
+        newListener.stateUpdateHandler = { state in
+            stateHandler(state, generation)
+        }
         newListener.newConnectionHandler = connectionHandler
 
         let oldListener = listener
         currentPort = newPort
+        listenerGeneration = generation
         self.listener = newListener
         oldListener.cancel()
         newListener.start(queue: .main)
@@ -681,11 +694,11 @@ actor ServerNetworkManager {
         }
 
         await discoveryManager.start(
-            stateHandler: { [weak self] (state: NWListener.State) -> Void in
+            stateHandler: { [weak self] (state: NWListener.State, generation: UInt64) -> Void in
                 guard let strongSelf = self else { return }
 
                 Task {
-                    await strongSelf.handleListenerStateChange(state)
+                    await strongSelf.handleListenerStateChange(state, generation: generation)
                 }
             },
             connectionHandler: { [weak self] (connection: NWConnection) -> Void in
@@ -733,7 +746,14 @@ actor ServerNetworkManager {
         }
     }
 
-    private func handleListenerStateChange(_ state: NWListener.State) async {
+    private func handleListenerStateChange(_ state: NWListener.State, generation: UInt64) async {
+        if let discoveryManager,
+            !(await discoveryManager.isCurrentGeneration(generation))
+        {
+            log.debug("Ignoring stale listener state update for generation \(generation): \(String(describing: state))")
+            return
+        }
+
         switch state {
         case .ready:
             if let discoveryManager {
@@ -849,7 +869,7 @@ actor ServerNetworkManager {
 
         // Time out stalled setups to avoid orphaned connections.
         Task {
-            try? await Task.sleep(nanoseconds: 10_000_000_000)  // 10 seconds
+            try? await Task.sleep(nanoseconds: 60_000_000_000)  // 60 seconds
 
             // If the setup task is still registered, treat it as timed out.
             if self.connectionTasks[connectionID] != nil,
