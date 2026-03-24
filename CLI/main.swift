@@ -17,7 +17,7 @@ var log = Logger(label: "de.kpbo.iMCP.server") { StreamLogHandler.standardError(
 // Network setup
 let loopbackHost = NWEndpoint.Host("127.0.0.1")
 let loopbackHostDescription = "127.0.0.1"
-let loopbackPortCandidates: [NWEndpoint.Port] = (64638 ... 64645).compactMap {
+let loopbackPortCandidates: [NWEndpoint.Port] = (37638 ... 37645).compactMap {
     NWEndpoint.Port(rawValue: UInt16($0))
 }
 let parameters = NWParameters.tcp

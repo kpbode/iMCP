@@ -14,7 +14,7 @@ import class Foundation.JSONEncoder
 
 private let loopbackHost = NWEndpoint.Host("127.0.0.1")
 private let loopbackHostDescription = "127.0.0.1"
-private let loopbackPortCandidates: [NWEndpoint.Port] = (64638 ... 64645).compactMap {
+private let loopbackPortCandidates: [NWEndpoint.Port] = (37638 ... 37645).compactMap {
     NWEndpoint.Port(rawValue: UInt16($0))
 }
 
