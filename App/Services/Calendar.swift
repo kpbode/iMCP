@@ -14,7 +14,7 @@ final class CalendarService: Service {
 
     var isActivated: Bool {
         get async {
-            return EKEventStore.authorizationStatus(for: .event) == .fullAccess
+            return EKEventStore.authorizationStatus(for: .event).hasReadAccess
         }
     }
 
@@ -36,7 +36,7 @@ final class CalendarService: Service {
                 openWorldHint: false
             )
         ) { arguments in
-            guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
+            guard EKEventStore.authorizationStatus(for: .event).hasReadAccess else {
                 log.error("Calendar access not authorized")
                 throw NSError(
                     domain: "CalendarError",
@@ -103,7 +103,7 @@ final class CalendarService: Service {
                 openWorldHint: false
             )
         ) { arguments in
-            guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
+            guard EKEventStore.authorizationStatus(for: .event).hasReadAccess else {
                 log.error("Calendar access not authorized")
                 throw NSError(
                     domain: "CalendarError",
@@ -343,7 +343,7 @@ final class CalendarService: Service {
         ) { arguments in
             try await self.activate()
 
-            guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
+            guard EKEventStore.authorizationStatus(for: .event).hasWriteAccess else {
                 log.error("Calendar access not authorized")
                 throw NSError(
                     domain: "CalendarError",

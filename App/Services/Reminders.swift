@@ -12,7 +12,7 @@ final class RemindersService: Service {
 
     var isActivated: Bool {
         get async {
-            return EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
+            return EKEventStore.authorizationStatus(for: .reminder).hasReadAccess
         }
     }
 
@@ -34,7 +34,7 @@ final class RemindersService: Service {
                 openWorldHint: false
             )
         ) { arguments in
-            guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
+            guard EKEventStore.authorizationStatus(for: .reminder).hasReadAccess else {
                 log.error("Reminders access not authorized")
                 throw NSError(
                     domain: "RemindersError",
@@ -94,7 +94,7 @@ final class RemindersService: Service {
         ) { arguments in
             try await self.activate()
 
-            guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
+            guard EKEventStore.authorizationStatus(for: .reminder).hasReadAccess else {
                 log.error("Reminders access not authorized")
                 throw NSError(
                     domain: "RemindersError",
@@ -228,7 +228,7 @@ final class RemindersService: Service {
         ) { arguments in
             try await self.activate()
 
-            guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
+            guard EKEventStore.authorizationStatus(for: .reminder).hasWriteAccess else {
                 log.error("Reminders access not authorized")
                 throw NSError(
                     domain: "RemindersError",

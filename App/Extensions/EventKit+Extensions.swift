@@ -1,5 +1,29 @@
 import EventKit
 
+extension EKAuthorizationStatus {
+    // EventKit can still report the legacy "authorized" state for grants made before
+    // full-access/write-only permissions were introduced.
+    private static let legacyAuthorizedRawValue = 3
+
+    var hasReadAccess: Bool {
+        switch rawValue {
+        case Self.fullAccess.rawValue, Self.legacyAuthorizedRawValue:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var hasWriteAccess: Bool {
+        switch rawValue {
+        case Self.writeOnly.rawValue, Self.fullAccess.rawValue, Self.legacyAuthorizedRawValue:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
 extension EKEventAvailability {
     init(_ string: String) {
         switch string.lowercased() {
