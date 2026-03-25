@@ -10,6 +10,32 @@ final class RemindersService: Service {
 
     static let shared = RemindersService()
 
+    private func ensureReadAccess() async throws {
+        try await activate()
+
+        guard EKEventStore.authorizationStatus(for: .reminder).hasReadAccess else {
+            log.error("Reminders access not authorized")
+            throw NSError(
+                domain: "RemindersError",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Reminders access not authorized"]
+            )
+        }
+    }
+
+    private func ensureWriteAccess() async throws {
+        try await activate()
+
+        guard EKEventStore.authorizationStatus(for: .reminder).hasWriteAccess else {
+            log.error("Reminders access not authorized")
+            throw NSError(
+                domain: "RemindersError",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Reminders access not authorized"]
+            )
+        }
+    }
+
     var isActivated: Bool {
         get async {
             return EKEventStore.authorizationStatus(for: .reminder).hasReadAccess
@@ -34,14 +60,7 @@ final class RemindersService: Service {
                 openWorldHint: false
             )
         ) { arguments in
-            guard EKEventStore.authorizationStatus(for: .reminder).hasReadAccess else {
-                log.error("Reminders access not authorized")
-                throw NSError(
-                    domain: "RemindersError",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Reminders access not authorized"]
-                )
-            }
+            try await self.ensureReadAccess()
 
             let reminderLists = self.eventStore.calendars(for: .reminder)
 
@@ -92,16 +111,7 @@ final class RemindersService: Service {
                 openWorldHint: false
             )
         ) { arguments in
-            try await self.activate()
-
-            guard EKEventStore.authorizationStatus(for: .reminder).hasReadAccess else {
-                log.error("Reminders access not authorized")
-                throw NSError(
-                    domain: "RemindersError",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Reminders access not authorized"]
-                )
-            }
+            try await self.ensureReadAccess()
 
             // Filter reminder lists based on provided names
             var reminderLists = self.eventStore.calendars(for: .reminder)
@@ -226,16 +236,7 @@ final class RemindersService: Service {
                 openWorldHint: false
             )
         ) { arguments in
-            try await self.activate()
-
-            guard EKEventStore.authorizationStatus(for: .reminder).hasWriteAccess else {
-                log.error("Reminders access not authorized")
-                throw NSError(
-                    domain: "RemindersError",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Reminders access not authorized"]
-                )
-            }
+            try await self.ensureWriteAccess()
 
             let reminder = EKReminder(eventStore: self.eventStore)
 
