@@ -6,7 +6,7 @@ import Ontology
 private let log = Logger.service("reminders")
 
 final class RemindersService: Service {
-    private let eventStore = EKEventStore()
+    private let eventStore = sharedEKEventStore
 
     static let shared = RemindersService()
 

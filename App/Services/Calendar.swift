@@ -7,10 +7,40 @@ import Ontology
 
 private let log = Logger.service("calendar")
 
+// Shared EKEventStore — Apple recommends a single instance per process.
+// Both CalendarService and RemindersService use this to avoid authorization conflicts.
+let sharedEKEventStore = EKEventStore()
+
 final class CalendarService: Service {
-    private let eventStore = EKEventStore()
+    private let eventStore = sharedEKEventStore
 
     static let shared = CalendarService()
+
+    private func ensureReadAccess() async throws {
+        try await activate()
+
+       guard EKEventStore.authorizationStatus(for: .event).hasReadAccess else {
+            log.error("Calendar access not authorized")
+            throw NSError(
+                domain: "CalendarError",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Calendar access not authorized"]
+            )
+        }
+    }
+
+    private func ensureWriteAccess() async throws {
+        try await activate()
+
+        guard EKEventStore.authorizationStatus(for: .event).hasWriteAccess else {
+            log.error("Calendar access not authorized")
+            throw NSError(
+                domain: "CalendarError",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Calendar access not authorized"]
+            )
+        }
+    }
 
     var isActivated: Bool {
         get async {
@@ -36,14 +66,7 @@ final class CalendarService: Service {
                 openWorldHint: false
             )
         ) { arguments in
-            guard EKEventStore.authorizationStatus(for: .event).hasReadAccess else {
-                log.error("Calendar access not authorized")
-                throw NSError(
-                    domain: "CalendarError",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Calendar access not authorized"]
-                )
-            }
+            try await self.ensureReadAccess()
 
             let calendars = self.eventStore.calendars(for: .event)
 
@@ -103,14 +126,7 @@ final class CalendarService: Service {
                 openWorldHint: false
             )
         ) { arguments in
-            guard EKEventStore.authorizationStatus(for: .event).hasReadAccess else {
-                log.error("Calendar access not authorized")
-                throw NSError(
-                    domain: "CalendarError",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Calendar access not authorized"]
-                )
-            }
+            try await self.ensureReadAccess()
 
             // Filter calendars based on provided names
             var calendars = self.eventStore.calendars(for: .event)
@@ -341,16 +357,7 @@ final class CalendarService: Service {
                 openWorldHint: false
             )
         ) { arguments in
-            try await self.activate()
-
-            guard EKEventStore.authorizationStatus(for: .event).hasWriteAccess else {
-                log.error("Calendar access not authorized")
-                throw NSError(
-                    domain: "CalendarError",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Calendar access not authorized"]
-                )
-            }
+            try await self.ensureWriteAccess()
 
             // Create new event
             let event = EKEvent(eventStore: self.eventStore)
