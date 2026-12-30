@@ -204,6 +204,8 @@ actor ServerConnectionTransport: Transport {
                 } else {
                     finishMessageStreamIfNeeded(throwing: error)
                 }
+                // disconnect() skips closed connections, so free the socket here.
+                connection.cancel()
                 break
             }
         }

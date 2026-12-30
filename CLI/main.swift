@@ -493,8 +493,9 @@ actor MCPService: Service {
 
                     do {
                         try await proxy.start()
-                        completedSession = true
-                        break
+                        // The client closed stdin. Reconnecting would loop until we are killed.
+                        await log.info("Client disconnected, shutting down...")
+                        return
                     } catch let error as StdioProxyError {
                         switch error {
                         case .networkTimeout:
