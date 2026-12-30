@@ -96,20 +96,21 @@ actor ServerConnectionTransport: Transport {
 
         try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, Swift.Error>) in
-            var didResume = false
+            let gate = ResumeGate()
 
             connection.send(
                 content: payload,
                 contentContext: .defaultMessage,
                 isComplete: true,
                 completion: .contentProcessed { error in
-                    guard !didResume else { return }
-                    didResume = true
-
-                    if let error {
-                        continuation.resume(throwing: MCPError.transportError(error))
-                    } else {
-                        continuation.resume()
+                    Task { [continuation] in
+                        if await gate.shouldResume() {
+                            if let error {
+                                continuation.resume(throwing: MCPError.transportError(error))
+                            } else {
+                                continuation.resume()
+                            }
+                        }
                     }
                 }
             )
@@ -219,23 +220,24 @@ actor ServerConnectionTransport: Transport {
 
         return try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Data, Swift.Error>) in
-            var didResume = false
+            let gate = ResumeGate()
 
             connection.receive(
                 minimumIncompleteLength: 1,
                 maximumLength: maximumReceiveBufferSize
             ) { content, _, isComplete, error in
-                guard !didResume else { return }
-                didResume = true
-
-                if let error {
-                    continuation.resume(throwing: MCPError.transportError(error))
-                } else if let content {
-                    continuation.resume(returning: content)
-                } else if isComplete {
-                    continuation.resume(throwing: MCPError.connectionClosed)
-                } else {
-                    continuation.resume(returning: Data())
+                Task { [continuation] in
+                    if await gate.shouldResume() {
+                        if let error {
+                            continuation.resume(throwing: MCPError.transportError(error))
+                        } else if let content {
+                            continuation.resume(returning: content)
+                        } else if isComplete {
+                            continuation.resume(throwing: MCPError.connectionClosed)
+                        } else {
+                            continuation.resume(returning: Data())
+                        }
+                    }
                 }
             }
         }
