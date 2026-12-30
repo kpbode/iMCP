@@ -82,7 +82,7 @@ actor StdioProxy {
 
         // Set up state monitoring for the entire lifetime of the connection
         connection.stateUpdateHandler = { state in
-            Task { [weak self] in
+           Task { [weak self = self] in
                 await self?.handleConnectionState(state, continuation: nil, connectionState: nil)
             }
         }
@@ -92,7 +92,7 @@ actor StdioProxy {
             (continuation: CheckedContinuation<Void, Swift.Error>) in
             let connectionState = ConnectionState()
             connection.stateUpdateHandler = { state in
-                Task { [weak self] in
+               Task { [weak self = self] in
                     await self?.handleConnectionState(
                         state,
                         continuation: continuation,

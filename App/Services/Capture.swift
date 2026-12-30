@@ -278,9 +278,20 @@ final class CaptureService: NSObject, Service {
 
                 captureSession.startRunning()
 
-                Task { @MainActor in
+                Task { @MainActor [self] in
                     if delay > 0 {
-                        try await Task.sleep(for: .seconds(delay))
+                        do {
+                            try await Task.sleep(for: .seconds(delay))
+                        } catch {
+                            timeoutTask.cancel()
+                            await resumeOnce(.failure(error), {
+                                await MainActor.run {
+                                    captureSession.stopRunning()
+                                    self.currentPhotoDelegate = nil
+                                }
+                            })
+                            return
+                        }
                     }
 
                     let settings = AVCapturePhotoSettings()
@@ -382,21 +393,17 @@ final class CaptureService: NSObject, Service {
             let recorder = try AVAudioRecorder(url: tempURL, settings: settings)
             recorder.record(forDuration: duration)
 
-            return try await withCheckedThrowingContinuation { continuation in
-                Task {
-                    try await Task.sleep(for: .seconds(duration + 0.5))
-                    recorder.stop()
-
-                    do {
-                        let audioData = try Data(contentsOf: tempURL)
-                        try FileManager.default.removeItem(at: tempURL)
-                        let audioValue = Value.data(mimeType: format.mimeType, audioData)
-                        continuation.resume(returning: audioValue)
-                    } catch {
-                        continuation.resume(throwing: error)
-                    }
-                }
+            do {
+                defer { recorder.stop() }
+                try await Task.sleep(for: .seconds(duration + 0.5))
+            } catch {
+                try? FileManager.default.removeItem(at: tempURL)
+                throw error
             }
+
+            let audioData = try Data(contentsOf: tempURL)
+            try FileManager.default.removeItem(at: tempURL)
+            return Value.data(mimeType: format.mimeType, audioData)
         }
 
         Tool(

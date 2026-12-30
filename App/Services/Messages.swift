@@ -128,11 +128,22 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             log.debug(
                 "Fetching messages with date range: \(String(describing: dateRange)), limit: \(limit ?? -1)"
             )
-            for message in try db.fetchMessages(
-                with: Set(handles),
-                in: dateRange,
+
+            var predicates: [iMessage.MessagePredicate] = []
+            let handleSet = Set(handles)
+            if !handleSet.isEmpty {
+                predicates.append(.participantHandles(handleSet))
+            }
+            if let dateRange {
+                predicates.append(.dateRange(dateRange))
+            }
+
+            let request = iMessage.Database.MessageFetchRequest(
+                predicate: .and(predicates),
                 limit: max(limit ?? defaultLimit, 1024)
-            ) {
+            )
+
+            for message in try db.fetch(request) {
                 guard messages.count < (limit ?? defaultLimit) else { break }
                 guard !message.text.isEmpty else { continue }
 
